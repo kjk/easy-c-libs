@@ -285,7 +285,8 @@ function fileScopeSymbols(text: string): Set<string> {
         else decls[decls.length - 1].push(t);
       }
       for (const d of decls) {
-        const name = declaratorName(d);
+        // typedef struct { ... } __attribute__((packed)) name, also inside a macro.
+        const name = isTypedef && d[d.length - 2] === ")" ? d[d.length - 1] : declaratorName(d);
         if (name) syms.add(name);
       }
     }
@@ -507,10 +508,10 @@ ${opts.defines ?? ""}`,
   ];
   let renamed = 0;
   cFiles.forEach((file, i) => {
-    const colliding = new Set([...symsPerFile[i]].filter((s) => counts.get(s)! > 1));
+    const macros = macroNames(bodies[i]);
+    const colliding = new Set([...symsPerFile[i]].filter((s) => counts.get(s)! > 1 && !macros.includes(s)));
     renamed += colliding.size;
     const prefix = basename(file, ".c").replace(/^archive_/, "") + "__";
-    const macros = macroNames(bodies[i]);
     parts.push(`/*** begin ${file} ***/`);
     for (const m of macros) parts.push(`#pragma push_macro("${m}")`);
     for (const m of opts.undefBeforeFile?.[file] ?? []) parts.push(`#undef ${m}`);
