@@ -2,23 +2,16 @@
 // Run from anywhere: bun cmd/libarchive-rar.ts
 // Set CC to choose a compiler (default: cl or clang on Windows, cc elsewhere).
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ROOT, amalgamate, buildAndRunTest, readSource, syncRepo, updateVersions } from "./lib.ts";
 
 const LIB = "libarchive-rar";
 const URL = "https://github.com/kjk/libarchive";
 const BRANCH = "rar";
 
-const ROOT = join(import.meta.dir, "..");
-const REPO = join(ROOT, ".work", LIB);
-const SRC = join(REPO, "libarchive");
-const DIST = join(ROOT, "dist", LIB);
-const TESTS = join(ROOT, "tests", LIB);
-const BUILD = join(ROOT, ".work", "build", LIB);
-const CONFIG = join(import.meta.dir, `${LIB}-config.h`);
-
-// Headers programs include. They stay separate files in dist/.
-const PUBLIC_HEADERS = ["archive.h", "archive_entry.h"];
+const SRC = join(ROOT, ".work", LIB, "libarchive");
+const OUTPUT = "libarchive.c";
 
 // Upstream test archives. The reader undoes the uuencoding via its uu filter.
 const FIXTURES = [
@@ -28,9 +21,7 @@ const FIXTURES = [
   "test_read_format_rar5_multiple_files_solid.rar.uu",
 ];
 
-// System headers most files need. They go before the first .c file so that a
-// macro they define is not removed when that file's macros are restored.
-const COMMON_SYSTEM_INCLUDES = `#include <ctype.h>
+const SYSTEM_INCLUDES = `#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -58,487 +49,40 @@ const COMMON_SYSTEM_INCLUDES = `#include <ctype.h>
 #endif
 `;
 
-// Macros a .c file defines for itself that a system header, pulled in by an
-// earlier file, also defines.
-const UNDEF_BEFORE_FILE: Record<string, string[]> = {
-  "archive_write_set_format_7zip.c": ["CTIME"],
-};
+const commit = syncRepo(LIB, URL, BRANCH);
+const version = readSource(join(SRC, "archive.h")).match(/ARCHIVE_VERSION_ONLY_STRING "([^"]+)"/)![1];
 
-function run(cmd: string[], cwd = ROOT): string {
-  const res = Bun.spawnSync({ cmd, cwd, stdout: "pipe", stderr: "pipe" });
-  const out = res.stdout.toString() + res.stderr.toString();
-  if (res.exitCode !== 0) {
-    throw new Error(`${cmd.join(" ")} failed with exit code ${res.exitCode}\n${out}`);
-  }
-  return out;
-}
-
-function syncRepo(): string {
-  if (existsSync(REPO)) {
-    run(["git", "fetch", "origin", BRANCH], REPO);
-    run(["git", "checkout", "--detach", `origin/${BRANCH}`], REPO);
-  } else {
-    mkdirSync(join(ROOT, ".work"), { recursive: true });
-    run(["git", "clone", "--branch", BRANCH, "--single-branch", URL, REPO]);
-  }
-  return run(["git", "rev-parse", "HEAD"], REPO).trim();
-}
-
-function readSource(path: string): string {
-  return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-}
-
-function readHeader(name: string): string | null {
-  const path = name === "config.h" ? CONFIG : join(SRC, name);
-  return existsSync(path) ? readSource(path) : null;
-}
-
-const INCLUDE_RE = /^\s*#\s*include\s*"([^"]+)"/;
-
-// Headers used by a single .c file are inlined there, the rest go to the prologue.
-function findSharedHeaders(cFiles: string[]): Set<string> {
-  const users = new Map<string, number>();
-  for (const file of cFiles) {
-    const seen = new Set<string>();
-    const walk = (text: string) => {
-      for (const line of text.split("\n")) {
-        const name = line.match(INCLUDE_RE)?.[1];
-        if (!name || seen.has(name)) continue;
-        seen.add(name);
-        const header = readHeader(name);
-        if (header !== null) walk(header);
-      }
-    };
-    walk(readSource(join(SRC, file)));
-    for (const name of seen) users.set(name, (users.get(name) ?? 0) + 1);
-  }
-  return new Set([...users].filter(([, count]) => count > 1).map(([name]) => name));
-}
-
-class Prologue {
-  out: string[] = [];
-  done = new Set<string>();
-  active = new Set<string>();
-
-  // A header first reached under #if may be needed again under another
-  // condition, so it can be added again until reached unconditionally.
-  add(name: string, conditional = false) {
-    if (this.done.has(name) || this.active.has(name)) return;
-    if (PUBLIC_HEADERS.includes(name)) {
-      this.done.add(name);
-      this.out.push(`#include "${name}"`);
-      return;
-    }
-    const text = readHeader(name);
-    if (text === null) return;
-    if (!conditional) this.done.add(name);
-    this.active.add(name);
-    this.out.push(`/*** begin ${name} ***/`);
-    const lines = text.split("\n");
-    let depth = 0;
-    let sawGuard = !hasIncludeGuard(lines);
-    for (const line of lines) {
-      if (/^\s*#\s*(if|ifdef|ifndef)\b/.test(line)) {
-        if (sawGuard) depth++;
-        sawGuard = true;
-      } else if (/^\s*#\s*endif\b/.test(line)) {
-        depth = Math.max(0, depth - 1);
-      }
-      const inc = line.match(INCLUDE_RE)?.[1];
-      if (inc && (PUBLIC_HEADERS.includes(inc) || readHeader(inc) !== null)) {
-        this.add(inc, conditional || depth > 0);
-      } else {
-        this.out.push(line);
-      }
-    }
-    this.out.push(`/*** end ${name} ***/`);
-    this.active.delete(name);
-  }
-}
-
-function hasIncludeGuard(lines: string[]): boolean {
-  const directives = lines.filter((l) => /^\s*#/.test(l)).slice(0, 2);
-  const name = directives[0]?.match(/^\s*#\s*ifndef\s+(\w+)/)?.[1];
-  return !!name && new RegExp(`^\\s*#\\s*define\\s+${name}\\b`).test(directives[1] ?? "");
-}
-
-function expandCFile(file: string, shared: Set<string>): string {
-  const inlined = new Set<string>();
-  const expand = (text: string): string =>
-    text
-      .split("\n")
-      .map((line) => {
-        const name = line.match(INCLUDE_RE)?.[1];
-        if (!name) return line;
-        if (PUBLIC_HEADERS.includes(name) || shared.has(name)) return "";
-        if (inlined.has(name)) return "";
-        const header = readHeader(name);
-        if (header === null) return line;
-        inlined.add(name);
-        return expand(header);
-      })
-      .join("\n");
-  return expand(readSource(join(SRC, file)));
-}
-
-type Token = { kind: "id" | "space" | "other"; text: string };
-
-const TOKEN_RE =
-  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\\n|->|[A-Za-z_]\w*|\.?\d[\w.]*|\s+|[\s\S]/g;
-
-function tokenize(text: string): Token[] {
-  const tokens: Token[] = [];
-  for (const m of text.matchAll(TOKEN_RE)) {
-    const t = m[0];
-    if (/^[A-Za-z_]/.test(t)) tokens.push({ kind: "id", text: t });
-    else if (/^(\s|\/\*|\/\/|\\\n)/.test(t)) tokens.push({ kind: "space", text: t });
-    else tokens.push({ kind: "other", text: t });
-  }
-  return tokens;
-}
-
-const hasNewline = (t: Token) => t.kind === "space" && t.text.includes("\n") && !t.text.startsWith("\\") && !t.text.startsWith("/*");
-
-// Splits off preprocessor lines, keeping only code plus the #if structure.
-function codeTokens(tokens: Token[]): Token[] {
-  const out: Token[] = [];
-  let i = 0;
-  let lineStart = true;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    if (lineStart && t.text === "#") {
-      let line = "";
-      while (i < tokens.length && !hasNewline(tokens[i])) line += tokens[i++].text;
-      const directive = line.match(/^#\s*(if|ifdef|ifndef|elif|else|endif)\b/)?.[1];
-      if (directive) out.push({ kind: "other", text: `#${directive}` });
-      continue;
-    }
-    if (hasNewline(t)) lineStart = true;
-    else if (t.kind !== "space") lineStart = false;
-    if (t.kind !== "space") out.push(t);
-    i++;
-  }
-  return out;
-}
-
-const ATTRIBUTE_RE = /^(__attribute__|__declspec|__LA_\w+)$/;
-
-// Finds identifiers a .c file declares at file scope with internal linkage:
-// static functions and variables, types, tags and enum constants.
-function fileScopeSymbols(text: string): Set<string> {
-  const syms = new Set<string>();
-  const toks = codeTokens(tokenize(text));
-  let stmt: string[] = [];
-  let depth = 0;
-  let parens = 0;
-  let enumBody = false;
-  let expectEnumConstant = false;
-  let bodyKind: "aggregate" | "initializer" | "function" | null = null;
-  const stack: { depth: number; parens: number }[] = [];
-
-  const finish = () => {
-    const isTypedef = stmt.includes("typedef");
-    if (isTypedef || stmt.includes("static")) {
-      let p = 0;
-      const decls: string[][] = [[]];
-      for (const t of stmt) {
-        if (t === "(" || t === "[") p++;
-        if (t === ")" || t === "]") p--;
-        if (t === "," && p === 0) decls.push([]);
-        else decls[decls.length - 1].push(t);
-      }
-      for (const d of decls) {
-        const name = declaratorName(d);
-        if (name) syms.add(name);
-      }
-    }
-    stmt = [];
-    bodyKind = null;
-  };
-
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i].text;
-    if (t === "#if" || t === "#ifdef" || t === "#ifndef") {
-      stack.push({ depth, parens });
-      continue;
-    }
-    if (t === "#else" || t === "#elif") {
-      const top = stack[stack.length - 1];
-      if (top) {
-        depth = top.depth;
-        parens = top.parens;
-      }
-      continue;
-    }
-    if (t === "#endif") {
-      stack.pop();
-      continue;
-    }
-    if (t === "{") {
-      if (depth === 0) {
-        const n = stmt.length;
-        const kw = n >= 2 && ["struct", "union", "enum"].includes(stmt[n - 2]) ? stmt[n - 2] : stmt[n - 1];
-        const tag = n >= 2 && ["struct", "union", "enum"].includes(stmt[n - 2]) ? stmt[n - 1] : null;
-        if (kw === "struct" || kw === "union" || kw === "enum") {
-          if (tag) syms.add(tag);
-          bodyKind = "aggregate";
-          if (kw === "enum") {
-            enumBody = true;
-            expectEnumConstant = true;
-          }
-        } else if (stmt.includes("=")) {
-          bodyKind = "initializer";
-        } else {
-          bodyKind = "function";
-        }
-      } else if (bodyKind === "aggregate" && ["struct", "union"].includes(toks[i - 2]?.text)) {
-        // Tags of nested structs have file scope too.
-        syms.add(toks[i - 1].text);
-      }
-      depth++;
-      continue;
-    }
-    if (t === "}") {
-      depth--;
-      if (depth === 0) {
-        enumBody = false;
-        if (bodyKind === "function") {
-          finish();
-        } else {
-          stmt.push("{}");
-        }
-      }
-      continue;
-    }
-    if (depth > 0) {
-      if (enumBody && depth === 1) {
-        if (expectEnumConstant && toks[i].kind === "id") {
-          syms.add(t);
-          expectEnumConstant = false;
-        } else if (t === "(") {
-          parens++;
-        } else if (t === ")") {
-          parens--;
-        } else if (t === "," && parens === 0) {
-          expectEnumConstant = true;
-        }
-      }
-      continue;
-    }
-    if (t === ";") {
-      finish();
-      continue;
-    }
-    stmt.push(t);
-  }
-  return syms;
-}
-
-function declaratorName(d: string[]): string | null {
-  const isId = (s: string | undefined) => !!s && /^[A-Za-z_]\w*$/.test(s) && !ATTRIBUTE_RE.test(s);
-  // Pointers to functions and arrays: (*name)
-  for (let i = 0; i + 2 < d.length; i++) {
-    if (d[i] === "(" && d[i + 1] === "*" && isId(d[i + 2])) return d[i + 2];
-  }
-  let end = d.length;
-  for (let i = 0; i < d.length; i++) {
-    if (d[i] === "=" || d[i] === "[") {
-      end = i;
-      break;
-    }
-    if (d[i] === "(") {
-      // Skip attribute arguments, the name is what precedes the first real (.
-      if (ATTRIBUTE_RE.test(d[i - 1] ?? "")) {
-        let p = 0;
-        for (; i < d.length; i++) {
-          if (d[i] === "(") p++;
-          if (d[i] === ")" && --p === 0) break;
-        }
-        continue;
-      }
-      end = i;
-      break;
-    }
-  }
-  const name = d[end - 1];
-  return isId(name) && !["void", "int", "char", "long", "short", "unsigned", "signed", "static", "const", "inline", "__inline", "struct", "union", "enum", "{}"].includes(name) ? name : null;
-}
-
-// Prefixes the given symbols, leaving alone member accesses, struct members,
-// strings, comments and preprocessor conditions.
-function renameSymbols(text: string, syms: Set<string>, prefix: string): string {
-  const tokens = tokenize(text);
-  const out: string[] = [];
-  const scopes: boolean[] = [];
-  let lineStart = true;
-  let directive = "";
-  let directiveTokens = 0;
-  const prev: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (hasNewline(t)) {
-      lineStart = true;
-      directive = "";
-      out.push(t.text);
-      continue;
-    }
-    if (t.kind === "space") {
-      out.push(t.text);
-      continue;
-    }
-    if (lineStart && t.text === "#") {
-      let j = i + 1;
-      while (tokens[j]?.kind === "space" && !hasNewline(tokens[j])) j++;
-      directive = tokens[j]?.text ?? "";
-      directiveTokens = 0;
-    }
-    lineStart = false;
-    let text = t.text;
-    if (directive) {
-      directiveTokens++;
-      // #define bodies are code, everything else on a directive line is not.
-      const isBody = directive === "define" && directiveTokens > 3;
-      if (t.kind === "id" && isBody && syms.has(text) && prev[prev.length - 1] !== "." && prev[prev.length - 1] !== "->") {
-        text = prefix + text;
-      }
-    } else {
-      if (text === "{") {
-        const p1 = prev[prev.length - 1];
-        const p2 = prev[prev.length - 2];
-        scopes.push(p1 === "struct" || p1 === "union" || p2 === "struct" || p2 === "union");
-      } else if (text === "}") {
-        scopes.pop();
-      } else if (t.kind === "id" && syms.has(text)) {
-        const before = prev[prev.length - 1];
-        let j = i + 1;
-        while (tokens[j]?.kind === "space") j++;
-        const after = tokens[j]?.text;
-        const isMemberAccess = before === "." || before === "->";
-        const isMemberDecl = scopes[scopes.length - 1] === true && [";", "[", ":", ",", ")"].includes(after);
-        if (!isMemberAccess && !isMemberDecl) text = prefix + text;
-      }
-    }
-    out.push(text);
-    prev.push(t.text);
-    if (prev.length > 2) prev.shift();
-  }
-  return out.join("");
-}
-
-function macroNames(text: string): string[] {
-  const names = new Set<string>();
-  for (const m of text.matchAll(/^[ \t]*#[ \t]*(?:define|undef)[ \t]+(\w+)/gm)) names.add(m[1]);
-  return [...names];
-}
-
-function amalgamate(commit: string, version: string) {
-  const cFiles = readdirSync(SRC)
+amalgamate({
+  lib: LIB,
+  url: URL,
+  ref: BRANCH,
+  refKind: "branch",
+  commit,
+  version,
+  srcDir: "libarchive",
+  cFiles: readdirSync(SRC)
     .filter((f) => f.endsWith(".c"))
-    .sort();
-  const shared = findSharedHeaders(cFiles);
-
-  const prologue = new Prologue();
-  prologue.add("archive_platform.h");
-  prologue.out.push(COMMON_SYSTEM_INCLUDES);
-  for (const file of cFiles) {
-    for (const line of readSource(join(SRC, file)).split("\n")) {
-      const name = line.match(INCLUDE_RE)?.[1];
-      if (name && (shared.has(name) || PUBLIC_HEADERS.includes(name))) prologue.add(name);
-    }
-  }
-
-  const bodies = cFiles.map((file) => expandCFile(file, shared));
-  const symsPerFile = bodies.map(fileScopeSymbols);
-  const counts = new Map<string, number>();
-  for (const syms of symsPerFile) {
-    for (const s of syms) counts.set(s, (counts.get(s) ?? 0) + 1);
-  }
-  // Shared headers declare these names, for example the opaque struct tree.
-  const prologueText = prologue.out.join("\n");
-  for (const m of prologueText.matchAll(/\b(?:struct|union)\s+(\w+)/g)) counts.delete(m[1]);
-
-  const parts: string[] = [
-    `/*
- * Amalgamation of ${URL} (branch ${BRANCH})
- * version ${version}, commit ${commit}
- * Generated by cmd/${LIB}.ts, do not edit. See COPYING for the license.
- */
-#ifndef LIBARCHIVE_STATIC
+    .sort(),
+  output: OUTPUT,
+  publicHeaders: ["archive.h", "archive_entry.h"],
+  licenseFile: "COPYING",
+  defines: `#ifndef LIBARCHIVE_STATIC
 #define LIBARCHIVE_STATIC
 #endif
 #define HAVE_CONFIG_H 1
 `,
-    prologue.out.join("\n"),
-  ];
-  let renamed = 0;
-  cFiles.forEach((file, i) => {
-    const colliding = new Set([...symsPerFile[i]].filter((s) => counts.get(s)! > 1));
-    renamed += colliding.size;
-    const prefix = basename(file, ".c").replace(/^archive_/, "") + "__";
-    const macros = macroNames(bodies[i]);
-    parts.push(`/*** begin ${file} ***/`);
-    for (const m of macros) parts.push(`#pragma push_macro("${m}")`);
-    for (const m of UNDEF_BEFORE_FILE[file] ?? []) parts.push(`#undef ${m}`);
-    parts.push(renameSymbols(bodies[i], colliding, prefix));
-    for (const m of macros.toReversed()) parts.push(`#pragma pop_macro("${m}")`);
-    parts.push(`/*** end ${file} ***/\n`);
-  });
+  firstHeader: "archive_platform.h",
+  systemIncludes: SYSTEM_INCLUDES,
+  undefBeforeFile: { "archive_write_set_format_7zip.c": ["CTIME"] },
+  // Without LIBARCHIVE_STATIC the Windows declarations assume a DLL.
+  transformHeader: (_, text) => `#ifndef LIBARCHIVE_STATIC\n#define LIBARCHIVE_STATIC\n#endif\n${text}`,
+});
 
-  rmSync(DIST, { recursive: true, force: true });
-  mkdirSync(DIST, { recursive: true });
-  writeFileSync(join(DIST, "libarchive.c"), parts.join("\n"));
-  for (const name of PUBLIC_HEADERS) {
-    // Without LIBARCHIVE_STATIC the Windows declarations assume a DLL.
-    const header = `#ifndef LIBARCHIVE_STATIC\n#define LIBARCHIVE_STATIC\n#endif\n${readSource(join(SRC, name))}`;
-    writeFileSync(join(DIST, name), header);
-  }
-  copyFileSync(join(REPO, "COPYING"), join(DIST, "COPYING"));
-  console.log(`amalgamated ${cFiles.length} .c files, renamed ${renamed} colliding symbols`);
+const fixturesDir = join(ROOT, "tests", LIB, "fixtures");
+mkdirSync(fixturesDir, { recursive: true });
+for (const name of FIXTURES) {
+  writeFileSync(join(fixturesDir, name), readSource(join(SRC, "test", name)));
 }
 
-function copyFixtures() {
-  const dir = join(TESTS, "fixtures");
-  mkdirSync(dir, { recursive: true });
-  for (const name of FIXTURES) {
-    writeFileSync(join(dir, name), readSource(join(SRC, "test", name)));
-  }
-}
-
-function updateVersions(commit: string, version: string) {
-  const path = join(ROOT, "versions.txt");
-  const header = "# library url branch version commit";
-  const lines = existsSync(path) ? readSource(path).split("\n").filter(Boolean) : [header];
-  const entry = `${LIB} ${URL} ${BRANCH} ${version} ${commit}`;
-  const idx = lines.findIndex((l) => l.startsWith(`${LIB} `));
-  if (idx >= 0) lines[idx] = entry;
-  else lines.push(entry);
-  writeFileSync(path, lines.join("\n") + "\n");
-}
-
-function findCompiler(): string {
-  if (process.env.CC) return process.env.CC;
-  if (process.platform !== "win32") return "cc";
-  return Bun.which("cl") ? "cl" : "clang";
-}
-
-function buildAndRunTest() {
-  rmSync(BUILD, { recursive: true, force: true });
-  mkdirSync(BUILD, { recursive: true });
-  const cc = findCompiler();
-  const exe = join(BUILD, process.platform === "win32" ? "test.exe" : "test");
-  const sources = [join(TESTS, "test.c"), join(DIST, "libarchive.c")];
-  const cmd =
-    basename(cc).replace(/\.exe$/, "") === "cl"
-      ? [cc, "/nologo", "/O2", "/W3", `/I${DIST}`, ...sources, `/Fe:${exe}`]
-      : [cc, "-O2", `-I${DIST}`, ...sources, "-o", exe];
-  console.log(`compiling with ${cc}`);
-  run(cmd, BUILD);
-  process.stdout.write(run([exe, join(TESTS, "fixtures"), BUILD], BUILD));
-}
-
-const commit = syncRepo();
-const version = readSource(join(SRC, "archive.h")).match(/ARCHIVE_VERSION_ONLY_STRING "([^"]+)"/)![1];
-amalgamate(commit, version);
-copyFixtures();
-updateVersions(commit, version);
-buildAndRunTest();
+updateVersions(LIB, URL, BRANCH, version, commit);
+buildAndRunTest(LIB, OUTPUT);
