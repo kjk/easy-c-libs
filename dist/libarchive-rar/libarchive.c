@@ -98301,7 +98301,7 @@ write_add_filter_gzip__free_data(struct write_add_filter_gzip__gzip *write_add_f
 struct lrzip {
 	struct archive_write_program_data *pdata;
 	int	compression_level;
-	enum { lzma = 0, bzip2, gzip, lzo, none, zpaq } compression;
+	enum { lzma = 0, write_add_filter_lrzip__bzip2, write_add_filter_lrzip__gzip, lzo, none, zpaq } compression;
 };
 
 static int archive_write_lrzip_open(struct archive_write_filter *);
@@ -98365,9 +98365,9 @@ archive_write_lrzip_options(struct archive_write_filter *f, const char *key,
 			return (ARCHIVE_FAILED);
 		}
 		else if (strcmp(value, "bzip2") == 0)
-			lrzip->compression = bzip2;
+			lrzip->compression = write_add_filter_lrzip__bzip2;
 		else if (strcmp(value, "gzip") == 0)
-			lrzip->compression = gzip;
+			lrzip->compression = write_add_filter_lrzip__gzip;
 		else if (strcmp(value, "lzo") == 0)
 			lrzip->compression = lzo;
 		else if (strcmp(value, "none") == 0)
@@ -98410,10 +98410,10 @@ archive_write_lrzip_open(struct archive_write_filter *f)
 	switch (lrzip->compression) {
 	case lzma:/* default compression */
 		break;
-	case bzip2:
+	case write_add_filter_lrzip__bzip2:
 		archive_strcat(&as, " -b");
 		break;
-	case gzip:
+	case write_add_filter_lrzip__gzip:
 		archive_strcat(&as, " -g");
 		break;
 	case lzo:

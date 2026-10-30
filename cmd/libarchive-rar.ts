@@ -71,7 +71,7 @@ amalgamate({
 #endif
 #define HAVE_CONFIG_H 1
 `,
-  firstHeader: "archive_platform.h",
+  firstHeaders: ["archive_platform.h"],
   systemIncludes: SYSTEM_INCLUDES,
   undefBeforeFile: { "archive_write_set_format_7zip.c": ["CTIME"] },
   // Without LIBARCHIVE_STATIC the Windows declarations assume a DLL.

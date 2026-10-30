@@ -27,8 +27,8 @@ export type Options = {
   licenseFile: string;
   // Goes before everything else in the generated .c file.
   defines?: string;
-  // Header that must come first, usually the one that sets up the platform.
-  firstHeader?: string;
+  // Headers that must come first, usually starting with the one that sets up the platform.
+  firstHeaders?: string[];
   // System headers most files need. They go before the first .c file so that a
   // macro they define is not removed when that file's macros are restored.
   systemIncludes?: string;
@@ -268,7 +268,7 @@ function fileScopeSymbols(text: string): Set<string> {
   let stmt: string[] = [];
   let depth = 0;
   let parens = 0;
-  let enumBody = false;
+  let enumDepth = 0;
   let expectEnumConstant = false;
   let bodyKind: "aggregate" | "initializer" | "function" | null = null;
   const stack: { depth: number; parens: number }[] = [];
@@ -321,7 +321,7 @@ function fileScopeSymbols(text: string): Set<string> {
           if (tag) syms.add(tag);
           bodyKind = "aggregate";
           if (kw === "enum") {
-            enumBody = true;
+            enumDepth = 1;
             expectEnumConstant = true;
           }
         } else if (stmt.includes("=")) {
@@ -329,17 +329,23 @@ function fileScopeSymbols(text: string): Set<string> {
         } else {
           bodyKind = "function";
         }
-      } else if (bodyKind === "aggregate" && ["struct", "union"].includes(toks[i - 2]?.text)) {
-        // Tags of nested structs have file scope too.
-        syms.add(toks[i - 1].text);
+      } else if (bodyKind === "aggregate") {
+        // Tags and enum constants of nested types have file scope too.
+        const prev = toks[i - 1]?.text;
+        const prev2 = toks[i - 2]?.text;
+        if (prev2 === "struct" || prev2 === "union" || prev2 === "enum") syms.add(prev);
+        if (prev === "enum" || prev2 === "enum") {
+          enumDepth = depth + 1;
+          expectEnumConstant = true;
+        }
       }
       depth++;
       continue;
     }
     if (t === "}") {
       depth--;
+      if (depth < enumDepth) enumDepth = 0;
       if (depth === 0) {
-        enumBody = false;
         if (bodyKind === "function") {
           finish();
         } else {
@@ -349,7 +355,7 @@ function fileScopeSymbols(text: string): Set<string> {
       continue;
     }
     if (depth > 0) {
-      if (enumBody && depth === 1) {
+      if (depth === enumDepth) {
         if (expectEnumConstant && toks[i].kind === "id") {
           syms.add(t);
           expectEnumConstant = false;
@@ -478,7 +484,7 @@ export function amalgamate(options: Options) {
   const shared = findSharedHeaders(cFiles);
 
   const prologue = new Prologue();
-  if (opts.firstHeader) prologue.add(opts.firstHeader);
+  for (const name of opts.firstHeaders ?? []) prologue.add(name);
   if (opts.systemIncludes) prologue.out.push(opts.systemIncludes);
   for (const file of cFiles) {
     for (const line of readCFile(file).split("\n")) {
@@ -496,6 +502,7 @@ export function amalgamate(options: Options) {
   // Shared headers declare these names, for example the opaque struct tree.
   const prologueText = prologue.out.join("\n");
   for (const m of prologueText.matchAll(/\b(?:struct|union)\s+(\w+)/g)) counts.delete(m[1]);
+  for (const name of macroNames(prologueText)) counts.delete(name);
 
   const parts: string[] = [
     `/*
@@ -565,7 +572,7 @@ export function buildAndRunTest(lib: string, output: string, test: TestOptions =
   const defines = test.defines ?? [];
   const isCl = basename(cc).replace(/\.exe$/, "") === "cl";
   const cmd = isCl
-    ? [cc, "/nologo", "/O2", "/W3", ...dirs.map((d) => `/I${d}`), ...defines.map((d) => `/D${d}`), ...sources, `/Fe:${exe}`]
+    ? [cc, "/nologo", "/O2", "/W3", "/we4013", ...dirs.map((d) => `/I${d}`), ...defines.map((d) => `/D${d}`), ...sources, `/Fe:${exe}`]
     : [cc, "-O2", ...dirs.map((d) => `-I${d}`), ...defines.map((d) => `-D${d}`), ...sources, "-o", exe];
   console.log(`compiling ${lib}/${name} with ${cc}`);
   run(cmd, build);
