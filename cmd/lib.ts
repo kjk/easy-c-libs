@@ -1,6 +1,6 @@
 // Shared code of the amalgamation scripts in cmd/.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export const ROOT = join(import.meta.dir, "..");
@@ -535,7 +535,7 @@ ${opts.defines ?? ""}`,
     if (text === null) throw new Error(`public header ${name} not found`);
     writeFileSync(join(dist, name), opts.transformHeader ? opts.transformHeader(name, text) : text);
   }
-  copyFileSync(join(repoDir(lib), opts.licenseFile), join(dist, basename(opts.licenseFile)));
+  writeFileSync(join(dist, basename(opts.licenseFile)), readSource(join(repoDir(lib), opts.licenseFile)));
   console.log(`amalgamated ${cFiles.length} .c files, renamed ${renamed} colliding symbols`);
 }
 
