@@ -42,6 +42,8 @@ export type Options = {
   staticKeywords?: string[];
   // Identifiers that look like a function call in a declaration but aren't.
   attributes?: string[];
+  // Changes a private header or .c file before it is used. The name is relative to its directory.
+  transformSource?: (name: string, text: string) => string;
   // Changes a public header before it is written to dist/.
   transformHeader?: (name: string, text: string) => string;
 };
@@ -102,12 +104,18 @@ function readHeader(name: string): string | null {
   }
   for (const dir of opts.includeDirs ?? [opts.srcDir]) {
     const path = join(repoDir(opts.lib), dir, name);
-    if (existsSync(path)) return readSource(path);
+    if (existsSync(path)) {
+      const text = readSource(path);
+      return opts.transformSource ? opts.transformSource(name, text) : text;
+    }
   }
   return null;
 }
 
-const cFilePath = (file: string) => join(repoDir(opts.lib), opts.srcDir, file);
+function readCFile(file: string): string {
+  const text = readSource(join(repoDir(opts.lib), opts.srcDir, file));
+  return opts.transformSource ? opts.transformSource(file, text) : text;
+}
 
 export function run(cmd: string[], cwd = ROOT): string {
   const res = Bun.spawnSync({ cmd, cwd, stdout: "pipe", stderr: "pipe" });
@@ -138,7 +146,7 @@ function findSharedHeaders(cFiles: string[]): Set<string> {
         if (header !== null) walk(header);
       }
     };
-    walk(readSource(cFilePath(file)));
+    walk(readCFile(file));
     for (const name of seen) users.set(name, (users.get(name) ?? 0) + 1);
   }
   return new Set([...users].filter(([name, count]) => count > 1 && !opts.inlineHeaders?.includes(name)).map(([name]) => name));
@@ -207,7 +215,7 @@ function expandCFile(file: string, shared: Set<string>): string {
         return expand(header);
       })
       .join("\n");
-  return expand(readSource(cFilePath(file)));
+  return expand(readCFile(file));
 }
 
 type Token = { kind: "id" | "space" | "other"; text: string };
@@ -472,7 +480,7 @@ export function amalgamate(options: Options) {
   if (opts.firstHeader) prologue.add(opts.firstHeader);
   if (opts.systemIncludes) prologue.out.push(opts.systemIncludes);
   for (const file of cFiles) {
-    for (const line of readSource(cFilePath(file)).split("\n")) {
+    for (const line of readCFile(file).split("\n")) {
       const name = line.match(INCLUDE_RE)?.[1];
       if (name && (shared.has(name) || opts.publicHeaders.includes(name))) prologue.add(name);
     }
