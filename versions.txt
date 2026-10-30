@@ -1,0 +1,2 @@
+# library url branch version commit
+libarchive-rar https://github.com/kjk/libarchive rar 3.9.0dev b0d474b2314ab323717af9f5194695a764863f64
