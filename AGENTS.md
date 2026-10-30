@@ -22,6 +22,7 @@ Libraries so far. Unless noted, each is the latest release, which the script loo
 
 - `libarchive-rar`: the `rar` branch of https://github.com/kjk/libarchive
 - `zlib`: https://github.com/madler/zlib. It also covers the gzip format, which is why there is no `gzip` here: GNU gzip is a program with no library.
+- `zlib-ng`: https://github.com/zlib-ng/zlib-ng, its zlib compatible API. Programs use it or `zlib`, not both.
 - `bzip2`: https://sourceware.org/git/bzip2.git
 - `xz`: liblzma from https://github.com/tukaani-project/xz
 - `lz4`: https://github.com/lz4/lz4
@@ -79,6 +80,9 @@ libarchive and the other libraries hit all of these, and `cmd/` shows how to han
 - **Clashing macros in shared headers.** These can't be isolated per file. Rename them in the files that use them, as `cmd/zlib.ts` does with `GZIP` in the `gz*` files. The same goes for shared headers that define the same type differently, like `lzma_lz_options` in `cmd/xz.ts`.
 - **System macros lost on pop.** If a system header is first included inside a `.c` file that also defines one of its macros, `pop_macro` removes that macro and the include guard stops it coming back. Include such headers before the first `.c` file.
 - **System macros leaking in.** A system header pulled in for one `.c` file can define a name another file defines for itself, for example `CTIME`. `#undef` it before that file.
+- **Conditional includes.** A shared header goes to the top without the `#if` around its `#include` in the `.c` file. If it's for another platform, its macros then change what other files do, even though everything compiles. Remove such includes, as `cmd/zlib-ng.ts` does.
+- **Files that need their own compiler flags.** SIMD files normally get flags like `-mavx2`. Use target pragmas around them, and order them so that a file comes before those calling its functions. See `cmd/zlib-ng.ts`. Headers without include guards, like `assert.h`, must not be included inside those pragmas.
+- **Generated headers.** Some upstream headers only exist as `.in` templates. Generate them the way its build does.
 - **Header order.** Headers used by several `.c` files go once at the top, which changes their order. A header with `#ifdef` on a macro from a later header silently loses code, and a `.c` file that defines a macro before including a header no longer affects it. Check for both, and fix them with `firstHeaders` or by defining the macro at the top, like `Z_ONCE` in `cmd/zlib.ts`.
 - **Headers for one file at a time.** Headers included inside a function or configured differently by each includer go in `inlineHeaders`.
 - **Implicit declarations.** Code lost to the above can still compile if the compiler accepts calling undeclared functions, as `cl` does by default. `cmd/lib.ts` makes that an error, and gcc 14 and later do too.

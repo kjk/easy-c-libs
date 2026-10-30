@@ -136,3 +136,9 @@ updateVersions(LIB, URL, BRANCH, version, commit);
 buildAndRunTest(LIB, OUTPUT);
 buildAndRunTest(LIB, OUTPUT, { deps: DEPS, defines: DEP_DEFINES });
 buildAndRunTest(LIB, OUTPUT, { name: "test_compression", deps: DEPS, defines: DEP_DEFINES });
+// zlib-ng can replace zlib.
+buildAndRunTest(LIB, OUTPUT, {
+  name: "test_compression",
+  deps: [["zlib-ng", "zlib-ng.c"]],
+  defines: ["HAVE_ZLIB_H=1", "HAVE_LIBZ=1"],
+});

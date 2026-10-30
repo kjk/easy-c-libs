@@ -50,6 +50,8 @@ With `cl`, use `/I` and `/D` instead of `-I` and `-D`. With glibc older than 2.3
 
 To set the defines of those libraries, see their pages.
 
+[zlib-ng](zlib-ng.md) is a faster replacement for zlib. To use it, use the same defines as zlib, with `-Idist/zlib-ng` and `dist/zlib-ng/zlib-ng.c` instead of the zlib ones. Don't use both.
+
 ### Encryption and digests on Linux
 
 These are needed for encrypted ZIP files, and for the digests in mtree and XAR. On Windows they are on by default. On macOS libarchive uses the system's CommonCrypto for encryption, though that hasn't been tested.

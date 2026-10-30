@@ -35,8 +35,8 @@ export type Options = {
   // Macros a .c file defines for itself that a system header, pulled in by an
   // earlier file, also defines.
   undefBeforeFile?: Record<string, string[]>;
-  // Headers that must be inlined in each .c file that includes them, for
-  // example because they are included inside a function.
+  // Headers that must be inlined each time a .c file includes them, for example
+  // because they are included inside a function or are templates.
   inlineHeaders?: string[];
   // Besides "static", macros that mark names as internal to a file.
   staticKeywords?: string[];
@@ -149,7 +149,7 @@ function findSharedHeaders(cFiles: string[]): Set<string> {
     walk(readCFile(file));
     for (const name of seen) users.set(name, (users.get(name) ?? 0) + 1);
   }
-  return new Set([...users].filter(([name, count]) => count > 1 && !opts.inlineHeaders?.includes(name)).map(([name]) => name));
+  return new Set([...users].filter(([name, count]) => count > 1 && !opts.inlineHeaders?.includes(basename(name))).map(([name]) => name));
 }
 
 class Prologue {
@@ -208,7 +208,7 @@ function expandCFile(file: string, shared: Set<string>): string {
         const name = line.match(INCLUDE_RE)?.[1];
         if (!name) return line;
         if (opts.publicHeaders.includes(name) || shared.has(name)) return "";
-        if (inlined.has(name)) return "";
+        if (inlined.has(name) && !opts.inlineHeaders?.includes(basename(name))) return "";
         const header = readHeader(name);
         if (header === null) return line;
         inlined.add(name);
