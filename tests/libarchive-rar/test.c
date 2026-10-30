@@ -198,6 +198,54 @@ static void test_extract_to_disk(const char *temp_dir)
 	}
 }
 
+#ifdef _WIN32
+/* Digests and encryption use the system's BCrypt by default on Windows. */
+static void test_windows_crypto(void)
+{
+	static const char sha256_hello[] =
+	    "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+	static char mem[16 * 1024];
+	char buf[16];
+	size_t used = 0;
+	struct archive *a = archive_write_new();
+	struct archive_entry *ae = archive_entry_new();
+	struct archive_entry *read_ae;
+
+	CHECK(archive_write_set_format_zip(a) == ARCHIVE_OK);
+	CHECK(archive_write_set_options(a, "zip:encryption=aes256") == ARCHIVE_OK);
+	CHECK(archive_write_set_passphrase(a, "secret") == ARCHIVE_OK);
+	CHECK(archive_write_open_memory(a, mem, sizeof(mem), &used) == ARCHIVE_OK);
+	archive_entry_set_pathname(ae, "a.txt");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, 5);
+	CHECK(archive_write_header(a, ae) == ARCHIVE_OK);
+	CHECK(archive_write_data(a, "hello", 5) == 5);
+	CHECK(archive_write_free(a) == ARCHIVE_OK);
+
+	a = archive_read_new();
+	archive_read_support_format_zip(a);
+	CHECK(archive_read_add_passphrase(a, "secret") == ARCHIVE_OK);
+	CHECK(archive_read_open_memory(a, mem, used) == ARCHIVE_OK);
+	CHECK(archive_read_next_header(a, &read_ae) == ARCHIVE_OK);
+	CHECK(archive_entry_is_encrypted(read_ae) != 0);
+	CHECK(archive_read_data(a, buf, sizeof(buf)) == 5);
+	CHECK(memcmp(buf, "hello", 5) == 0);
+	CHECK(archive_read_free(a) == ARCHIVE_OK);
+
+	used = 0;
+	a = archive_write_new();
+	CHECK(archive_write_set_format_mtree(a) == ARCHIVE_OK);
+	CHECK(archive_write_set_options(a, "mtree:sha256=1") == ARCHIVE_OK);
+	CHECK(archive_write_open_memory(a, mem, sizeof(mem) - 1, &used) == ARCHIVE_OK);
+	CHECK(archive_write_header(a, ae) == ARCHIVE_OK);
+	CHECK(archive_write_data(a, "hello", 5) == 5);
+	CHECK(archive_write_free(a) == ARCHIVE_OK);
+	archive_entry_free(ae);
+	mem[used] = 0;
+	CHECK(strstr(mem, sha256_hello) != NULL);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	if (argc != 3) {
@@ -213,6 +261,9 @@ int main(int argc, char **argv)
 	test_rar5_solid();
 	test_tar_round_trip();
 	test_extract_to_disk(argv[2]);
+#ifdef _WIN32
+	test_windows_crypto();
+#endif
 
 	if (failures > 0) {
 		printf("%d checks failed\n", failures);

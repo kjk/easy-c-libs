@@ -2,9 +2,7 @@
  * Replaces the config.h that libarchive's configure step generates. It is
  * inlined into dist/libarchive-rar/libarchive.c.
  *
- * Optional dependencies (zlib, bzip2, lzma, lz4, zstd, crypto, xml, iconv) are
- * off. To use one, define its macro when compiling libarchive.c, for example
- * -DHAVE_ZLIB_H=1 -DHAVE_LIBZ=1, and link the library.
+ * Optional dependencies are off, see docs/libarchive-rar.md for how to use them.
  */
 #ifndef __LIBARCHIVE_CONFIG_H_INCLUDED
 #define __LIBARCHIVE_CONFIG_H_INCLUDED 1
@@ -78,6 +76,12 @@
 #pragma comment(lib, "bcrypt")
 
 #define HAVE_BCRYPT_H 1
+#define ARCHIVE_CRYPTO_WIN 1
+#define ARCHIVE_CRYPTO_MD5_WIN 1
+#define ARCHIVE_CRYPTO_SHA1_WIN 1
+#define ARCHIVE_CRYPTO_SHA256_WIN 1
+#define ARCHIVE_CRYPTO_SHA384_WIN 1
+#define ARCHIVE_CRYPTO_SHA512_WIN 1
 #define HAVE_CTIME_S 1
 #define HAVE_DIRECT_H 1
 #define HAVE_GMTIME_S 1

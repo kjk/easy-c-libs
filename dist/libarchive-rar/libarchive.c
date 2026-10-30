@@ -60,9 +60,7 @@
  * Replaces the config.h that libarchive's configure step generates. It is
  * inlined into dist/libarchive-rar/libarchive.c.
  *
- * Optional dependencies (zlib, bzip2, lzma, lz4, zstd, crypto, xml, iconv) are
- * off. To use one, define its macro when compiling libarchive.c, for example
- * -DHAVE_ZLIB_H=1 -DHAVE_LIBZ=1, and link the library.
+ * Optional dependencies are off, see docs/libarchive-rar.md for how to use them.
  */
 #ifndef __LIBARCHIVE_CONFIG_H_INCLUDED
 #define __LIBARCHIVE_CONFIG_H_INCLUDED 1
@@ -136,6 +134,12 @@
 #pragma comment(lib, "bcrypt")
 
 #define HAVE_BCRYPT_H 1
+#define ARCHIVE_CRYPTO_WIN 1
+#define ARCHIVE_CRYPTO_MD5_WIN 1
+#define ARCHIVE_CRYPTO_SHA1_WIN 1
+#define ARCHIVE_CRYPTO_SHA256_WIN 1
+#define ARCHIVE_CRYPTO_SHA384_WIN 1
+#define ARCHIVE_CRYPTO_SHA512_WIN 1
 #define HAVE_CTIME_S 1
 #define HAVE_DIRECT_H 1
 #define HAVE_GMTIME_S 1
@@ -844,6 +848,25 @@ WINBASEAPI BOOL WINAPI GetVolumePathNameW(
 #endif
 #ifdef HAVE_WINIOCTL_H
 #include <winioctl.h>
+#endif
+#ifdef HAVE_ZLIB_H
+#include <zlib.h>
+#endif
+#ifdef HAVE_BZLIB_H
+#include <bzlib.h>
+#endif
+#ifdef HAVE_LZMA_H
+#include <lzma.h>
+#endif
+#ifdef HAVE_LZ4_H
+#include <lz4.h>
+#include <lz4frame.h>
+#endif
+#ifdef HAVE_LZ4HC_H
+#include <lz4hc.h>
+#endif
+#ifdef HAVE_ZSTD_H
+#include <zstd.h>
 #endif
 
 /*** begin archive_acl_private.h ***/
@@ -31943,7 +31966,7 @@ lookup_gname_helper(struct name_cache *cache, id_t id)
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
-#include <winioctl.h>
+
 
 
 
@@ -106949,7 +106972,7 @@ hash(const char *p)
 #ifdef HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
-#include <winioctl.h>
+
 
 /* TODO: Support Mac OS 'quarantine' feature.  This is really just a
  * standard tag to mark files that have been downloaded as "tainted".
